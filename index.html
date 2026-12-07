@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111111">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' blob:; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <title>板書カメラ</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body {
+      margin: 0; height: 100vh; height: 100dvh; background: #111; color: #fff;
+      font: 16px -apple-system, BlinkMacSystemFont, sans-serif; display: flex;
+      flex-direction: column; gap: 8px;
+      padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+        max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    }
+    button {
+      font: inherit; color: inherit; background: #282828; border: 0; border-radius: 12px;
+      min-height: 44px; padding: 8px 12px; cursor: pointer;
+    }
+    button:disabled { opacity: .38; cursor: default }
+    button[aria-pressed="true"], #share { background: #e5eecc; color: #171d10 }
+    :focus-visible { outline: 2px solid #c8e694; outline-offset: 3px }
+    header, #zoomRow, .actions { display: flex; align-items: center; gap: 8px }
+    header { justify-content: space-between }
+    h1 { margin: 0; font-size: 18px }
+    #view {
+      position: relative; overflow: hidden; flex: 1; min-height: 0; background: #050505;
+      display: grid; place-items: center; border-radius: 12px;
+    }
+    #frame { position: absolute; overflow: hidden }
+    video { display: block; width: 100%; height: 100%; }
+    #grid { position: absolute; inset: 0; pointer-events: none }
+    #grid::before, #grid::after {
+      content: ""; position: absolute; inset: 0 33.333%; border-inline: 1px solid #ffffff65;
+    }
+    #grid::after { inset: 33.333% 0; border: 0; border-block: 1px solid #ffffff65 }
+    #start { z-index: 1 }
+    #zoomRow { min-height: 44px }
+    #zoomLabel { min-width: 4ch; font-variant-numeric: tabular-nums }
+    input { flex: 1; min-width: 0; height: 44px; accent-color: #e5eecc }
+    #controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; justify-items: center }
+    #snap { width: 66px; height: 66px; background: #fff; border: 4px solid #111; box-shadow: 0 0 0 2px #fff; border-radius: 50%; padding: 0 }
+    #thumb { width: 38px; height: 38px; object-fit: cover; border-radius: 5px; display: block }
+    #status, #offline, #dimensions, small { font-size: 12px; color: #c4c4c4 }
+    #status { min-height: 1.4em; text-align: center }
+    #offline { text-align: center }
+    #review {
+      width: 100%; max-width: none; height: 100%; max-height: none; margin: 0;
+      border: 0; color: inherit; background: #111; padding: inherit;
+    }
+    #review[open] { display: flex; flex-direction: column; gap: 8px }
+    #photo { width: 100%; flex: 1; min-height: 0; object-fit: contain }
+    .actions { flex-wrap: wrap; justify-content: center }
+    #reviewInfo { margin: 0; text-align: center }
+    #delete { color: #ffb9ad }
+    @media (orientation: landscape) and (max-height: 500px) {
+      body { display: grid; grid-template-columns: minmax(0, 1fr) 180px; grid-template-rows: auto auto 1fr auto auto }
+      #view { grid-area: 1 / 1 / 6 / 2 }
+      #controls { min-height: 72px }
+      #snap { width: 56px; height: 56px }
+      #review[open] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(185px, 34%); grid-template-rows: auto auto 1fr }
+      #photo { grid-area: 1 / 1 / 4 / 2; height: 100% }
+    }
+  </style>
+</head>
+<body>
+  <header><h1>板書カメラ</h1><button id="toggleGrid" aria-pressed="false">グリッド</button></header>
+  <main id="view" aria-label="カメラのプレビュー">
+    <div id="frame" hidden>
+      <video id="video" autoplay playsinline muted></video>
+      <div id="grid" hidden aria-hidden="true"></div>
+    </div>
+    <button id="start">カメラを起動</button>
+  </main>
+  <div id="zoomRow">
+    <output id="zoomLabel" for="zoom">1.0×</output>
+    <input id="zoom" type="range" min="1" max="4" step="0.1" value="1" disabled aria-label="デジタルズーム">
+    <span id="dimensions"></span>
+  </div>
+  <div id="controls">
+    <button id="last" disabled aria-label="撮影した写真"><img id="thumb" alt="" hidden><span id="lastText">写真</span></button>
+    <button id="snap" disabled aria-label="撮影"></button>
+    <button id="flip" disabled>切替</button>
+  </div>
+  <div id="status" role="status">撮影が許可された板書に使用してください。</div>
+  <div id="offline">オフライン準備中</div>
+  <dialog id="review" aria-label="撮影した写真">
+    <img id="photo" alt="撮影した写真">
+    <div class="actions">
+      <button id="close" autofocus>戻る</button>
+      <button id="older" aria-label="前の写真">‹</button>
+      <span id="position"></span>
+      <button id="newer" aria-label="次の写真">›</button>
+    </div>
+    <div class="actions">
+      <button id="share">保存・共有</button><button id="download">JPEG保存</button><button id="delete">削除</button>
+    </div>
+    <p id="reviewInfo" role="status"><small>iPhoneでは共有メニューの「画像を保存」を選びます。</small></p>
+  </dialog>
+  <canvas id="canvas" hidden></canvas>
+  <script src="app.js" defer></script>
+</body>
+</html>

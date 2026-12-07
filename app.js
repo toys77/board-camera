@@ -1,0 +1,372 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const video = $('video');
+const canvas = $('canvas');
+const view = $('view');
+const frame = $('frame');
+const review = $('review');
+const zoom = $('zoom');
+const photoHelp = 'iPhoneでは共有メニューの「画像を保存」を選びます。画像の長押しもお試しください。';
+const temporaryHelp = '端末内に保管できません。アプリを閉じる前に共有またはJPEG保存をしてください。';
+let stream;
+let facing = 'environment';
+let cameraGeneration = 0;
+let resumeCamera = false;
+let starting = false;
+let capturing = false;
+let zooming = false;
+let hardwareZoom;
+let digitalZoom = 1;
+let photos = [];
+let selected = 0;
+let photoURL;
+let thumbURL;
+let photoBusy = false;
+
+function message(text) {
+  $('status').textContent = text;
+}
+
+function updateControls() {
+  const ready = Boolean(stream && !starting && !frame.hidden);
+  $('start').disabled = starting;
+  $('flip').disabled = !ready;
+  zoom.disabled = !ready || capturing;
+  $('snap').disabled = !ready || capturing || zooming || photoBusy;
+}
+
+function stopCamera() {
+  cameraGeneration++;
+  starting = false;
+  zooming = false;
+  stream?.getTracks().forEach(track => track.stop());
+  stream = undefined;
+  video.srcObject = null;
+  frame.hidden = true;
+  $('start').hidden = false;
+  $('dimensions').textContent = '';
+  updateControls();
+}
+
+function cropSize() {
+  return {
+    width: Math.max(1, Math.floor(video.videoWidth / digitalZoom)),
+    height: Math.max(1, Math.floor(video.videoHeight / digitalZoom))
+  };
+}
+
+function layoutFrame() {
+  if (!stream || !video.videoWidth || !video.videoHeight) return;
+  const { width, height } = cropSize();
+  const fit = Math.min(view.clientWidth / width, view.clientHeight / height);
+  frame.style.width = (width * fit) + 'px';
+  frame.style.height = (height * fit) + 'px';
+  video.style.width = (video.videoWidth / width * 100) + '%';
+  video.style.height = (video.videoHeight / height * 100) + '%';
+  video.style.position = 'absolute';
+  video.style.left = '50%';
+  video.style.top = '50%';
+  video.style.transform = 'translate(-50%, -50%)';
+  $('dimensions').textContent = width + ' × ' + height;
+}
+
+function configureZoom(track, capabilities) {
+  const range = capabilities.zoom;
+  hardwareZoom = Number.isFinite(range?.min) && range.max > range.min ? range : undefined;
+  digitalZoom = 1;
+  zoom.min = hardwareZoom?.min ?? 1;
+  zoom.max = hardwareZoom?.max ?? 4;
+  zoom.step = hardwareZoom?.step > 0 ? hardwareZoom.step : 'any';
+  zoom.value = hardwareZoom ? track.getSettings().zoom ?? hardwareZoom.min : 1;
+  zoom.setAttribute('aria-label', hardwareZoom ? 'カメラズーム' : 'デジタルズーム');
+  $('zoomLabel').textContent = Number(zoom.value).toFixed(1) + '×';
+  layoutFrame();
+}
+
+async function startCamera() {
+  if (starting || document.hidden) return;
+  stopCamera();
+  const generation = cameraGeneration;
+  starting = true;
+  updateControls();
+  message('カメラを準備しています…');
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('カメラを使うにはHTTPSで開いてください。');
+    }
+    const requested = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: facing }, width: { ideal: 3840 }, height: { ideal: 2880 } }
+    });
+    if (generation !== cameraGeneration) {
+      requested.getTracks().forEach(track => track.stop());
+      return;
+    }
+    stream = requested;
+    const track = stream.getVideoTracks()[0];
+    track.addEventListener('ended', () => {
+      if (generation !== cameraGeneration) return;
+      stopCamera();
+      message('カメラが停止しました。もう一度起動してください。');
+    });
+    const capabilities = track.getCapabilities?.() ?? {};
+    if (capabilities.focusMode?.includes('continuous')) {
+      track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+    }
+    video.srcObject = stream;
+    await video.play();
+    if (generation !== cameraGeneration) return;
+    configureZoom(track, capabilities);
+    frame.hidden = false;
+    $('start').hidden = true;
+    message('');
+  } catch (error) {
+    if (generation !== cameraGeneration) return;
+    stopCamera();
+    const reasons = {
+      NotAllowedError: 'カメラの許可が必要です。Safariのサイト設定を確認してください。',
+      NotFoundError: '利用できるカメラが見つかりません。',
+      NotReadableError: 'カメラを使用できません。他のアプリを閉じてお試しください。'
+    };
+    message(reasons[error.name] ?? error.message ?? 'カメラを起動できませんでした。');
+  } finally {
+    if (generation === cameraGeneration) {
+      starting = false;
+      updateControls();
+    }
+  }
+}
+
+async function updateZoom() {
+  const track = stream?.getVideoTracks()[0];
+  if (!track) return;
+  if (!hardwareZoom) {
+    digitalZoom = Number(zoom.value);
+    $('zoomLabel').textContent = digitalZoom.toFixed(1) + '×';
+    layoutFrame();
+    return;
+  }
+  if (zooming) return;
+  const generation = cameraGeneration;
+  zooming = true;
+  updateControls();
+  try {
+    let requested;
+    do {
+      requested = Number(zoom.value);
+      await track.applyConstraints({ advanced: [{ zoom: requested }] });
+      if (generation !== cameraGeneration) return;
+      const actual = track.getSettings().zoom;
+      if (!Number.isFinite(actual) || Math.abs(actual - requested) > Math.max(hardwareZoom.step || 0, 0.05)) {
+        throw new Error('Camera zoom unavailable');
+      }
+      $('zoomLabel').textContent = actual.toFixed(1) + '×';
+    } while (requested !== Number(zoom.value));
+  } catch {
+    if (generation !== cameraGeneration) return;
+    configureZoom(track, {});
+    message('デジタルズームに切り替えました。');
+  } finally {
+    if (generation === cameraGeneration) {
+      zooming = false;
+      updateControls();
+    }
+  }
+}
+
+const database = new Promise((resolve, reject) => {
+  const request = indexedDB.open('board-camera-photos:' + new URL('./', location.href).pathname, 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('photos', { keyPath: 'id' });
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+async function photoStore(mode, operation) {
+  const db = await database;
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('photos', mode);
+    const request = operation(transaction.objectStore('photos'));
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onabort = () => reject(transaction.error ?? new Error('写真の処理が中断されました。'));
+  });
+}
+
+function updateThumbnail() {
+  if (thumbURL) URL.revokeObjectURL(thumbURL);
+  const latest = photos.at(-1);
+  thumbURL = latest ? URL.createObjectURL(latest.blob) : undefined;
+  $('last').disabled = !latest;
+  $('thumb').hidden = !latest;
+  $('lastText').hidden = Boolean(latest);
+  if (thumbURL) $('thumb').src = thumbURL;
+  else $('thumb').removeAttribute('src');
+}
+
+function showPhoto() {
+  const photo = photos[selected];
+  if (!photo) return;
+  if (photoURL) URL.revokeObjectURL(photoURL);
+  photoURL = URL.createObjectURL(photo.blob);
+  $('photo').src = photoURL;
+  $('position').textContent = (selected + 1) + ' / ' + photos.length;
+  $('older').disabled = selected === 0;
+  $('newer').disabled = selected >= photos.length - 1;
+  $('reviewInfo').textContent = photo.temporary ? temporaryHelp : photoHelp;
+  if (!review.open) review.showModal();
+}
+
+const initialPhotos = photoStore('readonly', store => store.getAll()).then(saved => {
+  photos = saved;
+  updateThumbnail();
+}).catch(() => message('端末内の写真保管庫を開けません。撮影後にJPEGを保存してください。'));
+
+async function capture() {
+  if (capturing || zooming || video.readyState < 2 || !video.videoWidth) return;
+  capturing = true;
+  updateControls();
+  try {
+    const { width, height } = cropSize();
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d', { alpha: false }).drawImage(video,
+      (video.videoWidth - width) / 2, (video.videoHeight - height) / 2, width, height,
+      0, 0, width, height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.96));
+    if (!blob || blob.type !== 'image/jpeg') throw new Error('JPEGを作成できませんでした。');
+    await initialPhotos;
+    const id = new Date().toISOString() + '-' + crypto.randomUUID();
+    const photo = { id, name: 'board-' + id.replace(/[:.]/g, '-') + '.jpg', blob };
+    try {
+      await photoStore('readwrite', store => store.add(photo));
+    } catch {
+      photo.temporary = true;
+    }
+    photos.push(photo);
+    selected = photos.length - 1;
+    updateThumbnail();
+    showPhoto();
+    message(width + ' × ' + height + (photo.temporary ? '・一時保持' : '・アプリ内に保管済み'));
+  } catch (error) {
+    message(error.message ?? '撮影できませんでした。');
+  } finally {
+    canvas.width = canvas.height = 1;
+    capturing = false;
+    updateControls();
+  }
+}
+
+$('start').onclick = startCamera;
+$('flip').onclick = () => {
+  const activeFacing = stream.getVideoTracks()[0].getSettings().facingMode ?? facing;
+  facing = activeFacing === 'environment' ? 'user' : 'environment';
+  startCamera();
+};
+$('toggleGrid').onclick = event => {
+  $('grid').hidden = !$('grid').hidden;
+  event.currentTarget.setAttribute('aria-pressed', String(!$('grid').hidden));
+};
+zoom.oninput = updateZoom;
+$('snap').onclick = capture;
+$('last').onclick = () => {
+  selected = photos.length - 1;
+  showPhoto();
+};
+$('close').onclick = () => review.close();
+review.addEventListener('close', () => {
+  if (review.open) return;
+  $('photo').removeAttribute('src');
+  if (photoURL) URL.revokeObjectURL(photoURL);
+  photoURL = undefined;
+});
+$('older').onclick = () => { if (!photoBusy) { selected--; showPhoto(); } };
+$('newer').onclick = () => { if (!photoBusy) { selected++; showPhoto(); } };
+$('download').onclick = () => {
+  const photo = photos[selected];
+  if (!photoURL || !photo || photoBusy) return;
+  const link = document.createElement('a');
+  link.href = photoURL;
+  link.download = photo.name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  $('reviewInfo').textContent = 'JPEGのダウンロードを開始しました。iPhoneでは「ファイル」も確認してください。';
+};
+$('share').onclick = async () => {
+  const photo = photos[selected];
+  if (!photo || photoBusy) return;
+  const files = [new File([photo.blob], photo.name, { type: 'image/jpeg' })];
+  try {
+    if (!navigator.canShare?.({ files })) {
+      $('reviewInfo').textContent = 'ファイル共有に未対応です。JPEG保存または画像の長押しをお試しください。';
+      return;
+    }
+    await navigator.share({ files });
+  } catch (error) {
+    if (error.name !== 'AbortError') $('reviewInfo').textContent = '共有できませんでした。JPEG保存をお試しください。';
+  }
+};
+$('delete').onclick = async () => {
+  const photo = photos[selected];
+  if (!photo || photoBusy || !confirm('この写真をアプリ内から削除しますか？')) return;
+  photoBusy = true;
+  $('last').disabled = true;
+  $('snap').disabled = true;
+  try {
+    if (!photo.temporary) await photoStore('readwrite', store => store.delete(photo.id));
+    photos.splice(photos.indexOf(photo), 1);
+    selected = Math.min(selected, photos.length - 1);
+    if (!photos.length) review.close();
+    else if (review.open) showPhoto();
+    message('写真をアプリ内から削除しました。');
+  } catch {
+    $('reviewInfo').textContent = '削除できませんでした。もう一度お試しください。';
+  } finally {
+    photoBusy = false;
+    updateThumbnail();
+    updateControls();
+  }
+};
+
+new ResizeObserver(layoutFrame).observe(view);
+video.addEventListener('resize', layoutFrame);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    resumeCamera = resumeCamera || Boolean(stream || starting);
+    stopCamera();
+  } else if (resumeCamera) {
+    resumeCamera = false;
+    startCamera();
+  }
+});
+window.addEventListener('pagehide', () => {
+  resumeCamera = resumeCamera || Boolean(stream || starting);
+  stopCamera();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted && resumeCamera && !document.hidden) {
+    resumeCamera = false;
+    startCamera();
+  }
+});
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(async registration => {
+    const observeUpdate = () => {
+      const worker = registration.installing;
+      worker?.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && registration.waiting) {
+          $('offline').textContent = '更新あり・すべての画面を閉じて開き直してください';
+        }
+      });
+    };
+    registration.addEventListener('updatefound', observeUpdate);
+    observeUpdate();
+    await navigator.serviceWorker.ready;
+    $('offline').textContent = registration.waiting
+      ? '更新あり・すべての画面を閉じて開き直してください'
+      : 'オフライン準備完了';
+  }).catch(() => { $('offline').textContent = 'オフライン準備に失敗しました'; });
+} else {
+  $('offline').textContent = 'オフライン起動に未対応です';
+}
