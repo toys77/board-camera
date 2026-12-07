@@ -306,7 +306,7 @@ $('share').onclick = async () => {
     if (!navigator.canShare?.({ files })) {
       $('reviewInfo').textContent = files.length > 1
         ? 'この端末ではこの組み合わせを渡せません。選択枚数を減らしてください。'
-        : 'この端末はファイル共有に対応していません。写真を長押しして「写真に保存」をお試しください。';
+        : 'この端末はファイル共有に対応していません。写真はアプリ内で確認できます。';
       return;
     }
     photoBusy = true;
@@ -315,7 +315,7 @@ $('share').onclick = async () => {
     $('reviewInfo').textContent = '「画像を保存」を選んだ場合は、写真アプリで確認してください。';
   } catch (error) {
     if (error.name !== 'AbortError') {
-      $('reviewInfo').textContent = '共有メニューを開けませんでした。選択枚数を減らすか、写真を長押ししてください。';
+      $('reviewInfo').textContent = '共有メニューを開けませんでした。選択枚数を減らしてお試しください。';
     }
   } finally {
     photoBusy = false;
@@ -347,6 +347,18 @@ $('delete').onclick = async () => {
     updateControls();
   }
 };
+
+function cancelGesture(event) {
+  if (event.cancelable) event.preventDefault();
+}
+
+for (const type of ['gesturestart', 'gesturechange', 'dblclick', 'contextmenu']) {
+  document.addEventListener(type, cancelGesture, { passive: false });
+}
+document.addEventListener('touchmove', event => {
+  // Preserve the native range input's one-finger drag.
+  if (event.touches.length !== 1 || event.target !== zoom) cancelGesture(event);
+}, { passive: false });
 
 new ResizeObserver(layoutFrame).observe(view);
 video.addEventListener('resize', layoutFrame);
