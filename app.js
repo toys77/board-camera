@@ -7,8 +7,8 @@ const view = $('view');
 const frame = $('frame');
 const review = $('review');
 const zoom = $('zoom');
-const photoHelp = 'iPhoneでは共有メニューの「画像を保存」を選びます。画像の長押しもお試しください。';
-const temporaryHelp = '端末内に保管できません。アプリを閉じる前に共有またはJPEG保存をしてください。';
+const photoHelp = '写真を選び、写真ライブラリへを押します。';
+const temporaryHelp = 'この写真は一時保持のみです。アプリを閉じる前に写真ライブラリへ保存してください。';
 let stream;
 let facing = 'environment';
 let cameraGeneration = 0;
@@ -23,6 +23,7 @@ let selected = 0;
 let photoURL;
 let thumbURL;
 let photoBusy = false;
+const chosen = new Set();
 
 function message(text) {
   $('status').textContent = text;
@@ -125,7 +126,7 @@ async function startCamera() {
     if (generation !== cameraGeneration) return;
     stopCamera();
     const reasons = {
-      NotAllowedError: 'カメラの許可が必要です。Safariのサイト設定を確認してください。',
+      NotAllowedError: 'カメラの許可が必要です。Safariのカメラ設定を確認して、もう一度起動してください。',
       NotFoundError: '利用できるカメラが見つかりません。',
       NotReadableError: 'カメラを使用できません。他のアプリを閉じてお試しください。'
     };
@@ -212,6 +213,7 @@ function showPhoto() {
   $('position').textContent = (selected + 1) + ' / ' + photos.length;
   $('older').disabled = selected === 0;
   $('newer').disabled = selected >= photos.length - 1;
+  updateSelection();
   $('reviewInfo').textContent = photo.temporary ? temporaryHelp : photoHelp;
   if (!review.open) review.showModal();
 }
@@ -219,7 +221,7 @@ function showPhoto() {
 const initialPhotos = photoStore('readonly', store => store.getAll()).then(saved => {
   photos = saved;
   updateThumbnail();
-}).catch(() => message('端末内の写真保管庫を開けません。撮影後にJPEGを保存してください。'));
+}).catch(() => message('端末内の写真保管庫を開けません。撮影した写真は一時保持されます。'));
 
 async function capture() {
   if (capturing || zooming || video.readyState < 2 || !video.videoWidth) return;
@@ -243,10 +245,8 @@ async function capture() {
       photo.temporary = true;
     }
     photos.push(photo);
-    selected = photos.length - 1;
     updateThumbnail();
-    showPhoto();
-    message(width + ' × ' + height + (photo.temporary ? '・一時保持' : '・アプリ内に保管済み'));
+    message(photo.temporary ? temporaryHelp : '端末内に保存しました');
   } catch (error) {
     message(error.message ?? '撮影できませんでした。');
   } finally {
@@ -269,6 +269,7 @@ $('toggleGrid').onclick = event => {
 zoom.oninput = updateZoom;
 $('snap').onclick = capture;
 $('last').onclick = () => {
+  chosen.clear();
   selected = photos.length - 1;
   showPhoto();
 };
@@ -281,39 +282,57 @@ review.addEventListener('close', () => {
 });
 $('older').onclick = () => { if (!photoBusy) { selected--; showPhoto(); } };
 $('newer').onclick = () => { if (!photoBusy) { selected++; showPhoto(); } };
-$('download').onclick = () => {
-  const photo = photos[selected];
-  if (!photoURL || !photo || photoBusy) return;
-  const link = document.createElement('a');
-  link.href = photoURL;
-  link.download = photo.name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  $('reviewInfo').textContent = 'JPEGのダウンロードを開始しました。iPhoneでは「ファイル」も確認してください。';
+function updateSelection() {
+  const current = photos[selected];
+  $('pick').setAttribute('aria-pressed', String(Boolean(current && chosen.has(current.id))));
+  $('selectionCount').textContent = chosen.size + '枚選択';
+  $('share').disabled = chosen.size === 0 || photoBusy;
+  $('pick').disabled = photoBusy || !current;
+  $('delete').disabled = photoBusy;
+}
+
+$('pick').onclick = () => {
+  const { id } = photos[selected];
+  if (chosen.has(id)) chosen.delete(id);
+  else chosen.add(id);
+  updateSelection();
 };
+
 $('share').onclick = async () => {
-  const photo = photos[selected];
-  if (!photo || photoBusy) return;
-  const files = [new File([photo.blob], photo.name, { type: 'image/jpeg' })];
+  if (!chosen.size || photoBusy) return;
+  const files = photos.filter(photo => chosen.has(photo.id))
+    .map(photo => new File([photo.blob], photo.name, { type: 'image/jpeg' }));
   try {
     if (!navigator.canShare?.({ files })) {
-      $('reviewInfo').textContent = 'ファイル共有に未対応です。JPEG保存または画像の長押しをお試しください。';
+      $('reviewInfo').textContent = files.length > 1
+        ? 'この端末ではこの組み合わせを渡せません。選択枚数を減らしてください。'
+        : 'この端末はファイル共有に対応していません。写真を長押しして「写真に保存」をお試しください。';
       return;
     }
+    photoBusy = true;
+    updateSelection();
     await navigator.share({ files });
+    $('reviewInfo').textContent = '「画像を保存」を選んだ場合は、写真アプリで確認してください。';
   } catch (error) {
-    if (error.name !== 'AbortError') $('reviewInfo').textContent = '共有できませんでした。JPEG保存をお試しください。';
+    if (error.name !== 'AbortError') {
+      $('reviewInfo').textContent = '共有メニューを開けませんでした。選択枚数を減らすか、写真を長押ししてください。';
+    }
+  } finally {
+    photoBusy = false;
+    updateSelection();
   }
 };
+
 $('delete').onclick = async () => {
   const photo = photos[selected];
   if (!photo || photoBusy || !confirm('この写真をアプリ内から削除しますか？')) return;
   photoBusy = true;
-  $('last').disabled = true;
-  $('snap').disabled = true;
+  last.disabled = true;
+  updateSelection();
+  updateControls();
   try {
     if (!photo.temporary) await photoStore('readwrite', store => store.delete(photo.id));
+    chosen.delete(photo.id);
     photos.splice(photos.indexOf(photo), 1);
     selected = Math.min(selected, photos.length - 1);
     if (!photos.length) review.close();
@@ -324,6 +343,7 @@ $('delete').onclick = async () => {
   } finally {
     photoBusy = false;
     updateThumbnail();
+    updateSelection();
     updateControls();
   }
 };
@@ -349,6 +369,9 @@ window.addEventListener('pageshow', event => {
     startCamera();
   }
 });
+
+if (document.hidden) resumeCamera = true;
+else startCamera();
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(async registration => {
