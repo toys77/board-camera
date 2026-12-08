@@ -2,7 +2,7 @@
 
 const scope = self.registration.scope;
 const prefix = 'board-camera:' + scope + ':';
-const cacheName = prefix + 'v0.3';
+const cacheName = prefix + 'v0.4';
 const assets = ['index.html', 'app.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png']
   .map(path => new URL(path, scope).href);
 

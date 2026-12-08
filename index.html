@@ -63,6 +63,18 @@
     }
     #review[open] { display: flex; flex-direction: column; gap: 8px }
     #photo { width: 100%; flex: 1; min-height: 0; object-fit: contain }
+    #captureActions {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px; width: min(100%, 420px); align-self: center;
+    }
+    #captureActions button {
+      display: grid; justify-items: center; gap: 4px; padding: 8px 2px; font-size: 13px;
+    }
+    #captureActions svg {
+      width: 22px; height: 22px; fill: none; stroke: currentColor;
+      stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+    }
+    #savePhoto { background: #e5eecc; color: #171d10 }
     .actions { flex-wrap: wrap; justify-content: center }
     #reviewInfo { margin: 0; text-align: center }
     #delete { color: #ffb9ad; font-size: 13px }
@@ -72,8 +84,8 @@
       #view { grid-area: 1 / 1 / 6 / 2 }
       #controls { min-height: 72px }
       #snap { width: 56px; height: 56px }
-      #review[open] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(185px, 34%); grid-template-rows: auto auto auto 1fr }
-      #photo { grid-area: 1 / 1 / 5 / 2; height: 100% }
+      #review[open]:not(.capture-review) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(185px, 34%); grid-template-rows: auto auto auto 1fr }
+      #review:not(.capture-review) #photo { grid-area: 1 / 1 / 5 / 2; height: 100% }
     }
   </style>
 </head>
@@ -100,16 +112,22 @@
   <div id="offline">オフライン準備中</div>
   <dialog id="review" aria-label="撮影した写真">
     <img id="photo" alt="撮影した写真" draggable="false">
-    <div class="actions">
-      <button id="close" autofocus>戻る</button>
+    <div id="captureActions" hidden>
+      <button id="copyPhoto"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>コピー</button>
+      <button id="savePhoto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>保存</button>
+      <button id="sharePhoto"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M8 7l4-4 4 4M8 10H5v10h14V10h-3"/></svg>共有</button>
+      <button id="retake"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v5h5m-5 0a8 8 0 1 1 2 8"/></svg>撮り直し</button>
+    </div>
+    <div class="actions gallery-action">
+      <button id="close">戻る</button>
       <button id="older" aria-label="前の写真">‹</button>
       <span id="position"></span>
       <button id="newer" aria-label="次の写真">›</button>
     </div>
-    <div class="actions">
+    <div class="actions gallery-action">
       <button id="pick" aria-pressed="false">選択</button><span id="selectionCount" aria-live="polite">0枚選択</span>
     </div>
-    <div class="actions"><button id="share" disabled>写真ライブラリへ</button><button id="delete">アプリ内から削除</button></div>
+    <div class="actions gallery-action"><button id="share" disabled>写真ライブラリへ</button><button id="delete">アプリ内から削除</button></div>
     <p id="reviewInfo" role="status"></p>
   </dialog>
   <canvas id="canvas" hidden></canvas>

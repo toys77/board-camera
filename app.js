@@ -204,7 +204,7 @@ function updateThumbnail() {
   else $('thumb').removeAttribute('src');
 }
 
-function showPhoto() {
+function showPhoto(fromCapture = false) {
   const photo = photos[selected];
   if (!photo) return;
   if (photoURL) URL.revokeObjectURL(photoURL);
@@ -214,8 +214,14 @@ function showPhoto() {
   $('older').disabled = selected === 0;
   $('newer').disabled = selected >= photos.length - 1;
   updateSelection();
-  $('reviewInfo').textContent = photo.temporary ? temporaryHelp : photoHelp;
-  if (!review.open) review.showModal();
+  review.classList.toggle('capture-review', fromCapture);
+  $('captureActions').hidden = !fromCapture;
+  document.querySelectorAll('.gallery-action').forEach(row => { row.hidden = fromCapture; });
+  $('reviewInfo').textContent = photo.temporary ? temporaryHelp : fromCapture ? '' : photoHelp;
+  if (!review.open) {
+    review.showModal();
+    $(fromCapture ? 'retake' : 'close').focus();
+  }
 }
 
 const initialPhotos = photoStore('readonly', store => store.getAll()).then(saved => {
@@ -246,6 +252,8 @@ async function capture() {
     }
     photos.push(photo);
     updateThumbnail();
+    selected = photos.length - 1;
+    showPhoto(true);
     message(photo.temporary ? temporaryHelp : '端末内に保存しました');
   } catch (error) {
     message(error.message ?? '撮影できませんでした。');
@@ -274,6 +282,13 @@ $('last').onclick = () => {
   showPhoto();
 };
 $('close').onclick = () => review.close();
+$('retake').onclick = () => {
+  review.close();
+  $('snap').focus();
+};
+review.addEventListener('cancel', event => {
+  if (photoBusy) event.preventDefault();
+});
 review.addEventListener('close', () => {
   if (review.open) return;
   $('photo').removeAttribute('src');
@@ -289,6 +304,9 @@ function updateSelection() {
   $('share').disabled = chosen.size === 0 || photoBusy;
   $('pick').disabled = photoBusy || !current;
   $('delete').disabled = photoBusy;
+  for (const id of ['copyPhoto', 'savePhoto', 'sharePhoto', 'retake']) {
+    $(id).disabled = photoBusy;
+  }
 }
 
 $('pick').onclick = () => {
@@ -298,9 +316,9 @@ $('pick').onclick = () => {
   updateSelection();
 };
 
-$('share').onclick = async () => {
-  if (!chosen.size || photoBusy) return;
-  const files = photos.filter(photo => chosen.has(photo.id))
+async function sharePhotos(selection, forLibrary) {
+  if (!selection.length || photoBusy) return;
+  const files = selection
     .map(photo => new File([photo.blob], photo.name, { type: 'image/jpeg' }));
   try {
     if (!navigator.canShare?.({ files })) {
@@ -311,12 +329,59 @@ $('share').onclick = async () => {
     }
     photoBusy = true;
     updateSelection();
+    if (forLibrary) $('reviewInfo').textContent = '共有メニューで「画像を保存」を選んでください。';
     await navigator.share({ files });
-    $('reviewInfo').textContent = '「画像を保存」を選んだ場合は、写真アプリで確認してください。';
+    $('reviewInfo').textContent = forLibrary ? '保存先は写真アプリで確認してください。' : '';
   } catch (error) {
     if (error.name !== 'AbortError') {
-      $('reviewInfo').textContent = '共有メニューを開けませんでした。選択枚数を減らしてお試しください。';
+      $('reviewInfo').textContent = files.length > 1
+        ? '共有メニューを開けませんでした。選択枚数を減らしてお試しください。'
+        : '共有メニューを開けませんでした。もう一度お試しください。';
+    } else {
+      $('reviewInfo').textContent = '';
     }
+  } finally {
+    photoBusy = false;
+    updateSelection();
+  }
+}
+
+$('share').onclick = () => sharePhotos(photos.filter(photo => chosen.has(photo.id)), true);
+$('savePhoto').onclick = () => sharePhotos([photos[selected]], true);
+$('sharePhoto').onclick = () => sharePhotos([photos[selected]], false);
+
+async function previewPNG() {
+  const image = $('photo');
+  await image.decode();
+  const png = document.createElement('canvas');
+  png.width = image.naturalWidth;
+  png.height = image.naturalHeight;
+  try {
+    png.getContext('2d').drawImage(image, 0, 0);
+    const blob = await new Promise(resolve => png.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('PNG conversion failed');
+    return blob;
+  } finally {
+    png.width = png.height = 1;
+  }
+}
+
+$('copyPhoto').onclick = async () => {
+  if (photoBusy) return;
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    $('reviewInfo').textContent = 'このブラウザは画像コピーに対応していません。「保存」または「共有」をお使いください。';
+    return;
+  }
+  photoBusy = true;
+  updateSelection();
+  try {
+    // Safari requires write() during the button gesture, before awaiting PNG conversion.
+    const png = previewPNG();
+    png.catch(() => {});
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    $('reviewInfo').textContent = '画像をコピーしました。';
+  } catch {
+    $('reviewInfo').textContent = '画像をコピーできませんでした。「保存」または「共有」をお使いください。';
   } finally {
     photoBusy = false;
     updateSelection();
